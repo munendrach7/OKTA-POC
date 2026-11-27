@@ -1,0 +1,10 @@
+[
+  {
+    "allowedMemberTypes": ["Application"],
+    "description": "Invoke the protected Function API from the BFF workload.",
+    "displayName": "Invoke Function API",
+    "id": "2a3055cc-7b3d-41fa-8610-a5c22da17571",
+    "isEnabled": true,
+    "value": "Function.Invoke"
+  }
+]

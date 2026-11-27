@@ -213,11 +213,32 @@ if ($Stage -in @('Functions', 'Applications', 'Web', 'OktaFunctions')) {
         ) | Out-Null
     }
     $image = "$($state.registryServer)/$tag"
-    $deployment = (Invoke-Azure @(
+    $cookieKey = if ($state.webUrl) {
+        Invoke-Azure @(
+            'containerapp', 'secret', 'list', '--subscription', $Subscription,
+            '--resource-group', $ResourceGroup, '--name', $state.webName, '--show-values',
+            '--query', "[?name=='auth-cookie-key'].value | [0]", '-o', 'tsv'
+        )
+    } else { '' }
+    if (-not $cookieKey) {
+        $cookieKey = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    }
+    $appOrigin = if ($state.webUrl) { $state.webUrl } else {
+        $domain = Invoke-Azure @('containerapp', 'env', 'show', '--ids', $state.environmentId, '--query', 'properties.defaultDomain', '-o', 'tsv')
+        "https://$($state.webName).$domain"
+    }
+    $authParametersPath = Join-Path $stateDirectory ("web-auth-" + [guid]::NewGuid().ToString('N') + '.parameters.json')
+    Save-Json @{
+        '$schema' = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+        contentVersion = '1.0.0.0'
+        parameters = @{ authCookieKey = @{ value = $cookieKey }; appOrigin = @{ value = $appOrigin } }
+    } $authParametersPath
+    try {
+      $deployment = (Invoke-Azure @(
         'deployment', 'group', 'create', '--subscription', $Subscription,
         '--resource-group', $ResourceGroup, '--name', 'oktapoc-web',
         '--template-file', (Join-Path $root 'infra\web.bicep'), '--parameters',
-        "webName=$($state.webName)", "environmentId=$($state.environmentId)",
+        "@$authParametersPath", "webName=$($state.webName)", "environmentId=$($state.environmentId)",
         "identityId=$($state.identityId)", "identityClientId=$($state.identityClientId)",
         "registryServer=$($state.registryServer)", "image=$image",
         "functionUrl=$($state.functionUrl)", "apiClientId=$($state.apiClientId)",
@@ -226,6 +247,10 @@ if ($Stage -in @('Functions', 'Applications', 'Web', 'OktaFunctions')) {
         "oktaFunctionClientId=$($state.oktaFunctionClientId)",
         "oktaFunctionUrl=$($state.oktaFunctionUrl)", '-o', 'json'
     )) | ConvertFrom-Json
+    } finally {
+        Remove-Item -LiteralPath $authParametersPath -Force
+        $cookieKey = $null
+    }
     $currentWeb = (Invoke-Azure @(
         'containerapp', 'show', '--subscription', $Subscription,
         '--resource-group', $ResourceGroup, '--name', $state.webName, '-o', 'json'
@@ -308,6 +333,37 @@ function Assert-HttpStatus {
 
 if (-not $state.webUrl) { throw 'Run the Applications stage first.' }
 Assert-HttpStatus "$($state.webUrl)/api/health" 200
+$page = Invoke-WebRequest -Uri $state.webUrl -TimeoutSec 120
+$policy = $page.Headers['Content-Security-Policy'] -join ' '
+if ($policy -notmatch "'nonce-[^']+'" -or $policy -match "'unsafe-inline'|'unsafe-eval'" -or
+    ($page.Headers['Referrer-Policy'] -join '') -ne 'no-referrer') {
+    throw 'The deployed page does not enforce the expected nonce-based production CSP and referrer policy.'
+}
+$browserSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+$csrfResponse = Invoke-WebRequest -Uri "$($state.webUrl)/api/auth/csrf" -WebSession $browserSession -TimeoutSec 120
+$csrf = ($csrfResponse.Content | ConvertFrom-Json).csrfToken
+$cookieAttributes = $csrfResponse.Headers['Set-Cookie'] -join '; '
+if (-not $csrf -or $cookieAttributes -notmatch '__Host-entra-csrf=' -or
+    $cookieAttributes -notmatch '(?i)HttpOnly' -or $cookieAttributes -notmatch '(?i)Secure' -or
+    $cookieAttributes -notmatch '(?i)SameSite=Lax') {
+    throw 'The deployed CSRF bootstrap does not set the expected host-only HttpOnly cookie.'
+}
+$authHeaders = @{ Origin = $state.webUrl; 'X-CSRF-Token' = $csrf; 'Sec-Fetch-Site' = 'same-origin' }
+foreach ($headers in @(@{ Origin = 'https://untrusted.example' }, @{ Origin = $state.webUrl })) {
+    $rejected = Invoke-WebRequest -Uri "$($state.webUrl)/api/auth/refresh" -Method Post -Body '{}' -ContentType 'application/json' -Headers $headers -WebSession $browserSession -SkipHttpErrorCheck -TimeoutSec 120
+    if ($rejected.StatusCode -ne 403) { throw 'The refresh endpoint failed to reject a cross-origin or missing-CSRF request.' }
+}
+$missingSession = Invoke-WebRequest -Uri "$($state.webUrl)/api/auth/refresh" -Method Post -Body '{}' -ContentType 'application/json' -Headers $authHeaders -WebSession $browserSession -SkipHttpErrorCheck -TimeoutSec 120
+if ($missingSession.StatusCode -ne 401) { throw 'Refresh without a refresh cookie must require sign-in.' }
+$login = Invoke-WebRequest -Uri "$($state.webUrl)/api/auth/login" -Method Post -Body '{"returnPath":"/"}' -ContentType 'application/json' -Headers $authHeaders -WebSession $browserSession -TimeoutSec 120
+$authorization = [Uri](($login.Content | ConvertFrom-Json).authorizationUrl)
+if ($authorization.GetLeftPart([UriPartial]::Authority) -ne ([Uri]$OktaIssuer).GetLeftPart([UriPartial]::Authority) -or
+    $authorization.Query -notmatch 'code_challenge_method=S256') {
+    throw 'Server-mediated login did not initialize the expected Okta PKCE flow.'
+}
+$logout = Invoke-WebRequest -Uri "$($state.webUrl)/api/auth/logout" -Method Post -Body '{}' -ContentType 'application/json' -Headers $authHeaders -WebSession $browserSession -TimeoutSec 120
+if ($logout.StatusCode -ne 204) { throw 'The test browser session could not be cleared.' }
+Write-Output 'PASS production CSP, HttpOnly CSRF cookie, origin/CSRF rejection, missing-session rejection and server-mediated PKCE initialization.'
 Assert-HttpStatus "$($state.webUrl)/api/flow" 401
 Assert-HttpStatus "$($state.webUrl)/api/profile" 401
 Assert-HttpStatus "$($state.functionUrl)/api/profile" 401

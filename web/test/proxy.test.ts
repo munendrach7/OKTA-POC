@@ -64,6 +64,24 @@ test("public health and configuration bypass authentication and key lookups", as
   assert.equal(keyRequests, 0);
 });
 
+test("HTML responses use unique CSP nonces and exact auth endpoints retain their own CSRF boundary", async () => {
+  const first = await proxy(new NextRequest("https://app.example/", { headers: { "x-nonce": "attacker-controlled" } }));
+  const second = await proxy(request("/login/callback"));
+  const policy = first.headers.get("content-security-policy")!;
+  assert.match(policy, /script-src 'self' 'nonce-[^']+' 'strict-dynamic'/);
+  assert.doesNotMatch(policy, /attacker-controlled|'unsafe-inline'|'unsafe-eval'/);
+  assert.match(policy, /object-src 'none'/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.notEqual(policy.match(/'nonce-([^']+)'/)?.[1], second.headers.get("content-security-policy")?.match(/'nonce-([^']+)'/)?.[1]);
+  assert.equal(first.headers.get("referrer-policy"), "no-referrer");
+  assert.match(second.headers.get("content-security-policy")!, /frame-ancestors 'self'/);
+  assert.equal(second.headers.get("x-frame-options"), "SAMEORIGIN");
+  for (const path of ["/api/auth/csrf", "/api/auth/login", "/api/auth/callback", "/api/auth/refresh", "/api/auth/logout"]) {
+    assert.equal((await proxy(request(path))).headers.get("x-middleware-next"), "1");
+  }
+  assert.equal((await proxy(request("/api/auth/future"))).status, 401);
+});
+
 test("protected and future API routes reject missing or malformed bearer tokens", async () => {
   for (const path of ["/api/profile", "/api/future/private", "/api/health/private", "/api/okta-function/config/private", "/api/okta-function/profile/private"]) {
     for (const authorization of [undefined, "Basic abc", "Bearer invalid"]) {

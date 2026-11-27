@@ -34,7 +34,7 @@ test("the separate Function sign-in uses its own client ID without changing the 
   delete process.env.OKTA_FUNCTION_CLIENT_ID;
   assert.throws(() => oktaFunctionConfig(), /Missing configuration: OKTA_FUNCTION_CLIENT_ID/);
 });
-test("SDK transaction and token storage remain usable and isolated from the original client", () => {
+test("the separate SDK transaction and token storage remain isolated from legacy original-client keys", () => {
   const backing = new Map<string, string>();
   const tokenStorageOptions: StorageOptions[] = [];
   const storage = {

@@ -1,5 +1,85 @@
 # Okta SPA → Next.js BFF → protected Azure Functions
 
+## HttpOnly refresh-cookie branch
+
+The `feature/httponly-refresh-cookie` experiment migrates **only the Entra-backed
+login**. Its original public SPA registration and callback URL remain unchanged:
+Next.js acts as a token-mediating backend with `openid-client`, PKCE and
+`token_endpoint_auth_method=none`; no client secret is needed for this public
+client. The already-configured Refresh Token grant and `offline_access` scope
+must remain enabled. Configure refresh-token rotation and finite authorization
+server refresh lifetimes in Okta.
+
+* `GET /api/auth/csrf` returns a CSRF token bound to an encrypted HttpOnly cookie.
+* Same-origin JSON POSTs to `/api/auth/login` start PKCE and set a ten-minute
+  encrypted transaction cookie. `/api/auth/callback` validates the matching
+  state, verifier, nonce and signed ID token before returning access/ID tokens.
+* The callback removes authorization parameters from browser history and uses
+  client-side navigation so memory tokens are not lost in a document reload.
+* `/api/auth/refresh` reads the refresh cookie, validates refreshed ID-token
+  signatures and subject continuity, returns only access/ID tokens, and replaces
+  the refresh cookie when rotated. No refresh token is exposed to JavaScript.
+* The `__Host-entra-refresh` cookie is host-only, HttpOnly, Secure and SameSite=Lax,
+  with browser-session lifetime. Its authenticated-encryption payload expires
+  absolutely eight hours after login; rotation does not extend that deadline.
+  Okta can reject it sooner. Each encrypted cookie is bounded below 4 KB.
+* Access and ID tokens are held only in the browser module's memory. They are
+  never put in local/session storage, browser-readable cookies or cross-tab
+  broadcasts. Old `okta-token-storage*` browser tokens are removed. A document
+  reload obtains new memory tokens using the HttpOnly refresh cookie.
+* Renewal is scheduled before expiry. Web Locks serialize renewal/logout across
+  tabs, and a promise deduplicates same-tab refreshes. This requires modern
+  HTTPS browsers with Web Locks support. The server still relies on Okta's
+  rotation/reuse protections; this is not a distributed server-side session
+  store or a defense against deliberately replaying a stolen cookie.
+* `/api/auth/logout` revokes the refresh token before clearing the app cookies
+  and memory. A value-free broadcast clears other open app tabs. This is **app
+  logout**, not Okta-wide SSO logout. Existing JWTs may remain valid at APIs that
+  only validate signatures until expiry; no instantaneous revocation is claimed.
+* Invalid/expired grants clear the session and require sign-in. Provider/network
+  failures return 503 without destroying the refresh cookie; background renewal
+  retries. Authentication errors log fixed codes, not tokens or claim values.
+
+Production requires `APP_ORIGIN` (the exact public HTTPS origin, without a
+trailing slash) and `AUTH_COOKIE_KEY` (32 cryptographically random bytes encoded
+as unpadded base64url). `scripts/deploy.ps1 -Stage Web` creates the key if absent,
+reuses the existing Container App secret on subsequent deployments, passes it
+through a secure Bicep parameter, and deletes its temporary parameter file.
+The key is never part of the image, Git history or public configuration.
+All replicas use the same key. Changing it invalidates existing cookies.
+For local development use `APP_ORIGIN=http://localhost:5173` and a private
+environment variable for the key; development cookies cannot use the Secure
+host prefix over HTTP.
+
+Auth POSTs require Origin equality, a same-origin fetch context when supplied,
+JSON and a matching CSRF header. No credentialed cross-origin auth API or GET
+mutation is enabled. HTML is dynamically rendered with a fresh CSP nonce on
+every response. Production scripts/styles do not allow unsafe-inline/eval;
+frames and browser connections allow only self and the separate Okta issuer.
+Responses also use no-referrer, nosniff, frame denial and no-store.
+Only `/login/callback` permits same-origin framing, preserving the unchanged
+second client's SDK iframe renewal; cross-origin framing remains blocked.
+These controls reduce XSS/CSRF risk, not eliminate arbitrary same-origin code
+execution: XSS could still invoke refresh and read its access-token response.
+
+The separate Okta Function client remains unchanged, including SDK-managed
+JavaScript-readable token cookies, no `offline_access`, and its existing
+authorization server policy. API bearer checks, scope checks, rate limits,
+ID-token context forwarding and Entra managed identity are preserved.
+
+Focused tests exercise actual OIDC token response validation with signed test
+JWTs, PKCE, CSRF/origin rejection, encrypted-cookie attributes and tampering,
+rotation, absolute expiry preservation, subject continuity, provider outages,
+memory-only restoration and CSP nonces. An isolated Chrome test against the
+production build and a synthetic HTTPS OIDC provider also verifies login,
+automatic renewal, HttpOnly cookie visibility, reload restoration, parser-injected
+inline-script blocking, CSRF rejection and revoking/clearing app logout.
+A real user login and subsequent Okta-issued renewal require interactive
+verification after deployment.
+
+The historical browser SDK storage description later in this document applies
+to the previous implementation; this section is authoritative for this branch.
+
 ## Fresh Okta-backed sign-in configuration
 
 The Okta-backed option now has a dedicated frontend SPA registration, backend

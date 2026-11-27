@@ -1,6 +1,7 @@
 "use client";
 import { OktaAuth, type OktaAuthOptions } from "@okta/okta-auth-js";
 import { safeReturnPath } from "./redirect.ts";
+import { HybridAuthClient } from "./hybrid-auth-client.ts";
 
 export const oktaFunctionStatePrefix = "okta-function.";
 export const oktaCookieOptions = {
@@ -38,7 +39,7 @@ export const oktaFunctionOptions = {
     electionChannelName: "okta-function-election",
   },
 } satisfies Partial<OktaAuthOptions>;
-let instance: Promise<OktaAuth> | undefined;
+let instance: Promise<HybridAuthClient> | undefined;
 let functionInstance: Promise<OktaAuth> | undefined;
 
 async function createClient(configUrl: string, scopes: string[], options: Partial<OktaAuthOptions> = {}) {
@@ -65,11 +66,8 @@ async function createClient(configUrl: string, scopes: string[], options: Partia
   });
 }
 
-export function getOkta(): Promise<OktaAuth> {
-  return instance ??= createClient("/api/config", ["openid", "profile", "email", "offline_access", "api.read"]).catch((error: unknown) => {
-    instance = undefined;
-    throw error;
-  });
+export function getOkta(): Promise<HybridAuthClient> {
+  return instance ??= Promise.resolve(new HybridAuthClient());
 }
 
 export function getOktaFunction(): Promise<OktaAuth> {

@@ -23,6 +23,29 @@ pipeline with its own issuer, client, audience and managed-identity settings.
 The diagrams describe one application's request, not a shared deployment
 or a cross-application token exchange.
 
+## HttpOnly refresh-cookie experiment
+
+On `feature/httponly-refresh-cookie`, the **Entra-backed login only** uses
+Next.js to mediate Authorization Code + PKCE and token refresh. Access and ID
+tokens exist only in browser memory; the refresh token is held in an encrypted,
+host-only `Secure; HttpOnly; SameSite=Lax` session cookie. Reloading restores
+memory tokens through the server refresh endpoint. APIs still require bearer
+headers; the managed-identity Function path is unchanged.
+
+Auth POSTs require the configured Origin, same-origin fetch metadata when
+present, and a CSRF header bound to an encrypted HttpOnly cookie. Login checks
+state, PKCE, nonce and ID-token signatures. A per-response nonce-based CSP,
+no-referrer policy, no-store responses and frame restrictions reduce injection
+and leakage risks. These controls are not an XSS-proof guarantee: injected
+same-origin JavaScript could still request access tokens or act as the user.
+
+The separate Okta Function login retains its existing SDK-managed,
+JavaScript-readable cookie storage and no refresh-token grant. Its issuer is
+the only external browser connection/frame origin permitted by CSP.
+
+See [deployment notes](docs/deployment-notes.md#httponly-refresh-cookie-branch)
+for configuration, expiry, logout and verification limits.
+
 ## Architecture
 
 ![Next.js architecture: browser React UI, Next.js server API routes, managed identity and Entra-protected Function](docs/diagrams/entra-backed-api.svg)

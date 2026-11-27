@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { AuthState, OktaAuth } from "@okta/okta-auth-js";
+import type { AuthState } from "@okta/okta-auth-js";
+import type { BrowserAuth } from "@/lib/hybrid-auth-client";
 import { getOkta, getOktaFunction } from "@/lib/okta-client";
 import { fetchProtectedProfile, fetchOktaFunctionProfile, profileErrorMessage, SignInRequired } from "@/lib/browser-api";
 import { parseProfileResponse, parseOktaFunctionProfile, type ProfileResponse, type OktaFunctionProfile } from "@/lib/profile-response";
@@ -10,9 +11,9 @@ import { parseProfileResponse, parseOktaFunctionProfile, type ProfileResponse, t
 const entraSteps = [
   {
     title: "A signed-in browser", label: "Browser", boundary: "USER IDENTITY",
-    description: "Okta Auth JS completes Authorization Code + PKCE and manages your browser session. Before a profile call, the app checks both access and ID tokens and asks the SDK to renew the token set when either needs renewal.",
-    code: "Okta tokenManager\n  getTokens() + hasExpired()\n  renew(\"accessToken\") when needed\n  reread both tokens\n\nRefresh tokens stay in the browser.",
-    note: "The SDK checks nonce against the original login transaction. This walkthrough never displays a real token.",
+    description: "Next.js completes Authorization Code + PKCE and validates the login nonce. The browser keeps access and ID tokens only in memory. Next.js reads an encrypted HttpOnly refresh cookie to renew them, with Origin and CSRF validation.",
+    code: "Browser memory: access + ID tokens\nNext.js: PKCE exchange + refresh\nCookie: encrypted refresh token\nHttpOnly; Secure; SameSite=Lax\n\nNo refresh token in JavaScript.",
+    note: "The server validates state, nonce and ID-token signatures. XSS can still act as the current user; CSP reduces script-injection risk.",
   },
   {
     title: "One container, UI and API", label: "Next.js UI", boundary: "AZURE CONTAINER APPS",
@@ -40,9 +41,9 @@ const entraSteps = [
   },
   {
     title: "The Function checks its caller", label: "Function", boundary: "TRUST BOUNDARY 02",
-    description: "Easy Auth authenticates the Entra workload token, then Function code checks the expected application principal and Function.Invoke role. Only afterward, the Function validates the Okta ID token's RS256 signature, issuer, SPA audience, issued-at/expiry and subject binding to the access-token-verified uid. This is the only backend ID-token validator. Login nonce matching remains with the SDK.",
+    description: "Easy Auth authenticates the Entra workload token, then Function code checks the expected application principal and Function.Invoke role. The Function independently validates the ID token and binds its subject to the access-token-verified uid. Next.js also validates ID tokens when completing login and renewal.",
     code: "GET Function /api/profile\nAuthorization: Bearer <Entra workload token>\nX-Okta-Id-Token: <ID token context>\nX-Okta-User-Id: <BFF-verified access uid>\n\nWorkload authorization -> independent ID validation",
-    note: "The ID token is additional user context, never the API credential. Only the login SDK can match nonce to the original transaction.",
+    note: "The ID token is additional user context, never the API credential. Next.js matches the login nonce to its protected transaction cookie.",
   },
   {
     title: "The response returns to you", label: "Response", boundary: "REQUEST COMPLETE",
@@ -114,7 +115,7 @@ function NodeIcon({ kind }: { kind: "browser" | "ui" | "server" | "identity" | "
 export default function AuthFlow({ kind }: { kind: "entra" | "okta" }) {
   const isOkta = kind === "okta";
   const steps = isOkta ? oktaSteps : entraSteps;
-  const [auth, setAuth] = useState<OktaAuth>();
+  const [auth, setAuth] = useState<BrowserAuth>();
   const [session, setSession] = useState<AuthState | null>(null);
   const [authorized, setAuthorized] = useState(false);
   const [gateError, setGateError] = useState("");
@@ -128,7 +129,7 @@ export default function AuthFlow({ kind }: { kind: "entra" | "okta" }) {
 
   useEffect(() => {
     let disposed = false;
-    let current: OktaAuth | undefined;
+    let current: BrowserAuth | undefined;
     const update = (value: AuthState) => {
       if (disposed) return;
       const subject = value.idToken?.claims.sub;

@@ -1,25 +1,36 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { getOkta, getOktaFunction, oktaFunctionStatePrefix } from "@/lib/okta-client";
 
 let callback: Promise<void> | undefined;
 export default function Callback() {
+  const router = useRouter();
   const [error, setError] = useState("");
   useEffect(() => {
-    // State selects the SDK instance only; the SDK still verifies state, nonce and PKCE.
-    const state = new URLSearchParams(window.location.search).get("state");
-    const getClient = state?.startsWith(oktaFunctionStatePrefix) ? getOktaFunction : getOkta;
-    callback ??= getClient().then(async (okta) => {
-      if (!okta.isLoginRedirect()) throw new Error("Invalid sign-in callback");
-      await okta.handleLoginRedirect();
-    });
+    const parameters = new URLSearchParams(window.location.search);
+    const state = parameters.get("state");
+    callback ??= (async () => {
+      if (state?.startsWith(oktaFunctionStatePrefix)) {
+        const okta = await getOktaFunction();
+        if (!okta.isLoginRedirect()) throw new Error("Invalid sign-in callback");
+        await okta.handleLoginRedirect();
+        return;
+      }
+      const code = parameters.get("code");
+      if (!code || !state) throw new Error("Invalid sign-in callback");
+      window.history.replaceState(null, "", "/login/callback");
+      const path = await (await getOkta()).completeLogin(code, state, parameters.get("iss") ?? undefined);
+      callback = undefined;
+      router.replace(path);
+    })();
     void callback.catch(() => {
       callback = undefined;
       console.warn("Okta sign-in redirect could not be completed");
       setError("Sign-in could not be completed. Return home and try again.");
     });
-  }, []);
+  }, [router]);
   return (
     <main className="callback-page">
       <section className="panel callback-panel">

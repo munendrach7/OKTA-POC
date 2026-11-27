@@ -5,6 +5,9 @@ param identityId string
 param identityClientId string
 param registryServer string
 param image string
+@secure()
+param authCookieKey string
+param appOrigin string
 param functionUrl string
 param apiClientId string
 param oktaIssuer string = 'https://integrator-7063632.okta.com/oauth2/default'
@@ -33,6 +36,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
         allowInsecure: false
       }
       registries: [{ server: registryServer, identity: identityId }]
+      secrets: [{ name: 'auth-cookie-key', value: authCookieKey }]
     }
     template: {
       containers: [
@@ -44,6 +48,8 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'NODE_ENV', value: 'production' }
             { name: 'PORT', value: '3000' }
             { name: 'HOSTNAME', value: '0.0.0.0' }
+            { name: 'APP_ORIGIN', value: appOrigin }
+            { name: 'AUTH_COOKIE_KEY', secretRef: 'auth-cookie-key' }
             { name: 'OKTA_ISSUER', value: oktaIssuer }
             { name: 'OKTA_CLIENT_ID', value: oktaClientId }
             { name: 'OKTA_AUDIENCE', value: 'api://default' }

@@ -2,14 +2,15 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import type { AuthState, OktaAuth } from "@okta/okta-auth-js";
+import type { AuthState } from "@okta/okta-auth-js";
+import type { BrowserAuth } from "@/lib/hybrid-auth-client";
 import { getOkta } from "@/lib/okta-client";
 import OktaFunctionPanel from "@/components/okta-function-panel";
 import { fetchProtectedProfile, profileErrorMessage, SignInRequired } from "@/lib/browser-api";
 import { parseProfileResponse, type CallerClaims, type UserContext, type IdTokenClaims } from "@/lib/profile-response";
 
 export default function Home() {
-  const [auth, setAuth] = useState<OktaAuth>();
+  const [auth, setAuth] = useState<BrowserAuth>();
   const [state, setState] = useState<AuthState | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
@@ -19,7 +20,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let disposed = false;
-    let current: OktaAuth | undefined;
+    let current: BrowserAuth | undefined;
     const update = (value: AuthState) => {
       if (!disposed) {
         setState(value);
@@ -91,7 +92,7 @@ export default function Home() {
           <div className="panel-heading"><span className="eyebrow">01 / Entra Function</span><span className="small-tag">PKCE</span></div>
           <h2 id="session-heading">Entra-backed API</h2>
           <h3>{state === null ? "Restoring your session" : signedIn ? "You are signed in" : "Start with a secure sign-in"}</h3>
-          <p className="muted">{signedIn ? "Your identity comes from Okta. Token storage and renewal are managed by the official SDK." : "Sign in through Okta to test the complete browser-to-Function flow. No client secret is required."}</p>
+          <p className="muted">{signedIn ? "Access and ID tokens stay in memory. Next.js renews your session using an HttpOnly refresh cookie." : "Sign in through Okta to test the complete browser-to-Function flow. No client secret is required."}</p>
           {signedIn ? <>
             <dl className="identity-details">
               <dt>Name</dt><dd>{claims?.name ?? "Not supplied"}</dd>

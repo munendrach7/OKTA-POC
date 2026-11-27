@@ -3,10 +3,24 @@ import { OktaAuth, type OktaAuthOptions } from "@okta/okta-auth-js";
 import { safeReturnPath } from "./redirect.ts";
 
 export const oktaFunctionStatePrefix = "okta-function.";
+export const oktaCookieOptions = {
+  cookies: { secure: true, sameSite: "lax", sessionCookie: true },
+  tokenManager: { storage: "cookie", autoRenew: true },
+  services: { autoRenew: true },
+  storageManager: {
+    token: {
+      storageType: "cookie",
+      storageTypes: [],
+      useSeparateCookies: true,
+    },
+  },
+} satisfies Partial<OktaAuthOptions>;
 export const oktaFunctionOptions = {
-  tokenManager: { storageKey: "okta-function-tokens" },
+  ...oktaCookieOptions,
+  tokenManager: { ...oktaCookieOptions.tokenManager, storageKey: "okta-function-tokens" },
   // SDK storage sections replace defaults, so namespaced keys must retain storageTypes.
   storageManager: {
+    ...oktaCookieOptions.storageManager,
     transaction: {
       storageKey: "okta-function-transaction",
       storageTypes: ["sessionStorage", "localStorage", "cookie"],
@@ -19,6 +33,7 @@ export const oktaFunctionOptions = {
     },
   },
   services: {
+    ...oktaCookieOptions.services,
     syncChannelName: "okta-function-sync",
     electionChannelName: "okta-function-election",
   },
@@ -45,6 +60,7 @@ async function createClient(configUrl: string, scopes: string[], options: Partia
     restoreOriginalUri: async (_auth, originalUri) => {
       window.location.replace(safeReturnPath(originalUri, window.location.origin));
     },
+    ...oktaCookieOptions,
     ...options,
   });
 }

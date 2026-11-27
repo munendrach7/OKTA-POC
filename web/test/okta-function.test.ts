@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OktaAuth, type Tokens } from "@okta/okta-auth-js";
+import { OktaAuth, type StorageOptions, type Tokens } from "@okta/okta-auth-js";
 import { createOktaFunctionRelay, createOktaFunctionHandler } from "../src/lib/okta-function-relay.ts";
 import { createRateLimiter } from "../src/lib/rate-limit.ts";
 import type { OktaFunctionProfile } from "../src/lib/profile-response.ts";
 import { fetchOktaFunctionProfile, SignInRequired } from "../src/lib/browser-api.ts";
-import { oktaFunctionOptions } from "../src/lib/okta-client.ts";
+import { oktaCookieOptions, oktaFunctionOptions } from "../src/lib/okta-client.ts";
 import { oktaFunctionConfig, publicConfig } from "../src/lib/server-config.ts";
 
 const policy = { issuer: "https://issuer.example/oauth2/function", audience: "function-client", clientId: "spa-client" };
@@ -36,6 +36,7 @@ test("the separate Function sign-in uses its own client ID without changing the 
 });
 test("SDK transaction and token storage remain usable and isolated from the original client", () => {
   const backing = new Map<string, string>();
+  const tokenStorageOptions: StorageOptions[] = [];
   const storage = {
     getItem: (key: string) => backing.get(key),
     setItem: (key: string, value: string) => { backing.set(key, value); },
@@ -52,12 +53,24 @@ test("SDK transaction and token storage remain usable and isolated from the orig
       assert.ok(types.length > 0, "Overridden SDK storage sections must retain their storage type configuration");
       return types[0]!;
     },
-    getStorageByType: () => storage,
+    getStorageByType: (type: string, options?: StorageOptions) => {
+      if (options?.useSeparateCookies) {
+        assert.equal(type, "cookie");
+        assert.deepEqual(options.storageTypes, []);
+        assert.equal(options.secure, true);
+        assert.equal(options.sameSite, "lax");
+        assert.equal(options.sessionCookie, true);
+        tokenStorageOptions.push(options);
+      }
+      return storage;
+    },
   };
   const original = new OktaAuth({
     issuer: "https://issuer.example/oauth2/default", clientId: policy.clientId, storageUtil,
+    ...oktaCookieOptions,
     // Node's SDK omits these browser-only default storage sections.
     storageManager: {
+      ...oktaCookieOptions.storageManager,
       "shared-transaction": { storageTypes: ["localStorage"] },
       "original-uri": { storageTypes: ["localStorage"] },
     },
@@ -74,6 +87,10 @@ test("SDK transaction and token storage remain usable and isolated from the orig
     assert.deepEqual(getStorage(original).getStorage(), { marker: "original" });
     assert.deepEqual(getStorage(separate).getStorage(), { marker: "separate" });
   }
+  assert.equal(tokenStorageOptions.length, 2);
+  original.tokenManager.getStorage().clearStorage();
+  assert.deepEqual(original.tokenManager.getStorage().getStorage(), {});
+  assert.deepEqual(separate.tokenManager.getStorage().getStorage(), { marker: "separate" });
 });
 
 test("the second relay forwards the exact access token to its fixed HTTPS Function, without ID tokens or user headers", async () => {

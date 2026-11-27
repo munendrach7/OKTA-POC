@@ -435,17 +435,34 @@ No Redis, server-side Okta token database or custom refresh timer is required.
 
 The application uses the official `@okta/okta-auth-js` SDK. It owns token storage,
 PKCE callback processing, refresh-token usage, token renewal and logout/revocation.
-No cookie configuration, storage overrides, custom token persistence or custom
-refresh timers are supplied. SDK-default token storage is `localStorage`, with
-SDK-controlled availability fallback. Its default renewal and cross-tab services
-remain enabled through `start()`.
+Both browser clients explicitly use the SDK's cookie token storage, with no
+fallback to localStorage or sessionStorage. The SDK's `useSeparateCookies`
+option stores access, ID and refresh tokens separately to avoid putting the
+entire token set in one cookie. Each individual serialized token must still fit
+the browser's cookie size limit (typically about 4 KB). The original client uses
+the SDK's default token key; the second retains `okta-function-tokens`.
+Cookies use `Secure`, `SameSite=Lax`, and session-cookie lifetime, with the SDK's
+HTTP localhost exception for local development. PKCE transaction storage is
+unchanged. `tokenManager.storage` is explicitly `cookie`, and both
+`tokenManager.autoRenew` and `services.autoRenew` are explicitly `true` for
+both clients. The UI calls `start()` to activate SDK background renewal before
+expiry; SDK-default cross-tab coordination remains enabled. No custom token
+persistence or refresh timers are supplied. Renewal uses a refresh token when
+issued, otherwise the existing Okta session; it cannot bypass expired sessions,
+browser restrictions, or Okta sign-in policy.
 
-The UI waits for SDK auth-state restoration. Tokens in default storage can survive
-reloads and be shared across tabs on the same origin. The SDK remains running for
-the application lifetime. Previous cookie-based storage is not migrated: sign in
-once after deploying this change, and clear old site data if necessary. Cleared
-browser storage, private browsing or restrictive browser settings can require
-sign-in again.
+These are JavaScript-readable SDK cookies, not HttpOnly BFF sessions, encrypted
+storage, or an XSS defense. Matching requests also carry the cookies; API access
+still requires the explicit bearer header and does not trust cookie tokens.
+Keep cookie/request headers out of logs. Browser session restore may preserve
+session cookies, and token expiry is enforced independently of cookie lifetime.
+
+The UI waits for SDK auth-state restoration. Tokens survive reloads and can be
+shared across tabs on the same origin. The SDK remains running for the
+application lifetime. Existing localStorage tokens are not migrated or reused:
+clear old site data and sign in again after deployment. Cleared cookies, private
+browsing or restrictive browser settings can require sign-in again. The separate
+Okta Function client still does not request `offline_access` or a refresh token.
 
 Before profile calls, the browser reads SDK `tokenManager.getTokens()` and checks
 both tokens with `hasExpired()`. If either is absent or expired, it awaits SDK
